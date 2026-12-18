@@ -626,9 +626,21 @@ def main() -> int:
                         ("earnings", lambda: build_earnings({s["ticker"] for s in stocks}))):
         try:
             d = build()
-            if d["events"]:
-                (DATA / f"{name}.json").write_text(json.dumps(d, ensure_ascii=False))
-            print(f"{name} events={len(d['events'])}")
+            f = DATA / f"{name}.json"
+            prev = 0
+            if f.exists():
+                try:
+                    prev = len(json.loads(f.read_text()).get("events", []))
+                except Exception:
+                    pass
+            # A partial outage (e.g. Nasdaq down but the Fed page up) still returns a few events;
+            # writing those would wipe a good file, so only overwrite on a plausible-sized result.
+            if d["events"] and len(d["events"]) * 2 >= prev:
+                f.write_text(json.dumps(d, ensure_ascii=False))
+                print(f"{name} events={len(d['events'])}")
+            else:
+                print(f"{name} events={len(d['events'])} < previous {prev}; keeping previous file",
+                      file=sys.stderr)
         except Exception as e:
             print(f"{name} failed, keeping previous: {e}", file=sys.stderr)
     n_post = sum(1 for x in stocks if x["post"] is not None)
