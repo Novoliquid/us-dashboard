@@ -427,6 +427,31 @@ def build_calendar() -> dict:
     return {"updated_kst": now.strftime("%Y-%m-%d %H:%M"), "events": ev}
 
 
+def _refresh_dday(f: Path, name: str) -> None:
+    """A kept file still carries the D-day it was written with, so the page goes on counting down
+    from an old date (2026-12-23: today's PCE release was still showing "D-4"). Recompute it from
+    each event's own date and drop what has already passed."""
+    if not f.exists():
+        return
+    try:
+        d = json.loads(f.read_text())
+        today = datetime.now(KST).date()
+        keep = []
+        for e in d.get("events", []):
+            try:
+                dd = (date.fromisoformat(e["date"]) - today).days
+            except (KeyError, TypeError, ValueError):
+                continue
+            if dd >= 0:
+                keep.append({**e, "dday": dd})
+        if keep != d.get("events"):
+            d["events"] = keep
+            f.write_text(json.dumps(d, ensure_ascii=False))
+            print(f"{name}: refreshed D-day, {len(keep)} events still ahead")
+    except Exception as e:
+        print(f"{name}: could not refresh D-day: {e}", file=sys.stderr)
+
+
 def _usd(v) -> str | None:
     """Nasdaq writes EPS as '$1.36' / '($0.04)' / '' ."""
     s = (v or "").replace("&nbsp;", "").strip()
@@ -624,9 +649,9 @@ def main() -> int:
     (HIST / f"{asof}.json").write_text(json.dumps(payload, ensure_ascii=False))
     for name, build in (("calendar", build_calendar),  # best-effort: keep the previous file if a source is down
                         ("earnings", lambda: build_earnings({s["ticker"] for s in stocks}))):
+        f = DATA / f"{name}.json"
         try:
             d = build()
-            f = DATA / f"{name}.json"
             prev = 0
             if f.exists():
                 try:
@@ -641,8 +666,10 @@ def main() -> int:
             else:
                 print(f"{name} events={len(d['events'])} < previous {prev}; keeping previous file",
                       file=sys.stderr)
+                _refresh_dday(f, name)
         except Exception as e:
             print(f"{name} failed, keeping previous: {e}", file=sys.stderr)
+            _refresh_dday(f, name)
     n_post = sum(1 for x in stocks if x["post"] is not None)
     if s_stale:
         print(f"kept previous record for {len(s_stale)} stale tickers: {s_stale}", file=sys.stderr)
