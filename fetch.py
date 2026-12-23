@@ -95,6 +95,9 @@ ERN_DAYS = 40      # earnings look-ahead; the first S&P 500 names can be a coupl
 ERN_MAX = 12
 NQ_CAL = "https://api.nasdaq.com/api/calendar/economicevents?date={d}"
 NQ_ERN = "https://api.nasdaq.com/api/calendar/earnings?date={d}"
+NQ_GIVE_UP = 3     # one request per day of look-ahead, so a dead Nasdaq costs 70+ x 20s of dead wait
+                   # (api.nasdaq.com has refused connections since 2026-12-18); stop after this many
+                   # consecutive failures and let the keep-previous guard hold the existing file.
 FOMC_CAL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 ET = ZoneInfo("America/New_York")
 
@@ -369,14 +372,20 @@ def nasdaq_calendar(start, end) -> list[dict]:
     always Monday and lands on ?date=Tuesday, Redbook/JOLTS are Tuesday and land on ?date=Wednesday), so query d+1 for day d.
     Times in the 'gmt' field are actually ET."""
     out = []
+    fails = 0
     for i in range((end - start).days + 1):
         d = start + timedelta(days=i)
         try:
             r = requests.get(NQ_CAL.format(d=(d + timedelta(days=1)).isoformat()),
                              headers=BROWSER | {"Referer": "https://www.nasdaq.com/"}, timeout=20)
             rows = ((r.json().get("data") or {}).get("rows")) or []
+            fails = 0
         except Exception as e:
+            fails += 1
             print(f"calendar {d}: {e}", file=sys.stderr)
+            if fails >= NQ_GIVE_UP:
+                print(f"calendar: {fails} consecutive failures, giving up on Nasdaq", file=sys.stderr)
+                break
             continue
         seen: dict[str, int] = {}
         picked: dict[tuple[str, int], dict] = {}
@@ -467,6 +476,7 @@ def build_earnings(tickers: set[str]) -> dict:
     Unlike the economic endpoint this one is not date-shifted (weekends and holidays come back empty)."""
     today = datetime.now(KST).date()
     out = []
+    fails = 0
     for i in range(ERN_DAYS + 1):
         if len(out) >= ERN_MAX:
             break
@@ -474,8 +484,13 @@ def build_earnings(tickers: set[str]) -> dict:
         try:
             r = requests.get(NQ_ERN.format(d=d.isoformat()), headers=BROWSER | {"Referer": "https://www.nasdaq.com/"}, timeout=20)
             rows = ((r.json().get("data") or {}).get("rows")) or []
+            fails = 0
         except Exception as e:
+            fails += 1
             print(f"earnings {d}: {e}", file=sys.stderr)
+            if fails >= NQ_GIVE_UP:
+                print(f"earnings: {fails} consecutive failures, giving up on Nasdaq", file=sys.stderr)
+                break
             continue
         day = [x for x in rows if (x.get("symbol") or "").strip() in tickers]
         day.sort(key=lambda x: -_mcap(x.get("marketCap")))
