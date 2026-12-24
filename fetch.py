@@ -121,13 +121,27 @@ def months_ago(d: pd.Timestamp, n: int) -> pd.Timestamp:
     return pd.Timestamp(year=y, month=m, day=min(d.day, last))
 
 
-def stats(s: pd.Series, kind: str) -> dict | None:
-    """s: Close series indexed by date (tz-naive). Returns close/day/m1/asof."""
+def stats(s: pd.Series, kind: str, prev_rec: dict | None = None) -> dict | None:
+    """s: Close series indexed by date (tz-naive). Returns close/day/m1/asof.
+
+    prev_rec = this symbol's record from the previous run, used only to sanity-check the `day`
+    denominator. On 2026-12-24 Yahoo dropped the 2026-12-22 bar from 499 of 515 daily series, so
+    s.iloc[-2] was 12-21 and `day` silently reported a two-session move: Cadence printed -13.56%
+    (a repeat of its 12-22 crash) on a day it actually closed +0.35%. When the previous run already
+    recorded a session that the freshly fetched series skips, that stored close is the real previous
+    close.
+    """
     s = s.dropna()
     if len(s) < 2:
         return None
     asof = s.index[-1]
     close, prev = float(s.iloc[-1]), float(s.iloc[-2])
+    gap = None
+    if prev_rec and prev_rec.get("close") is not None and prev_rec.get("asof"):
+        p_asof = prev_rec["asof"]
+        if s.index[-2].strftime("%Y-%m-%d") < p_asof < asof.strftime("%Y-%m-%d"):
+            prev = float(prev_rec["close"])
+            gap = p_asof
 
     def base(n: int):
         ref = s[s.index <= months_ago(asof, n)]
@@ -150,6 +164,7 @@ def stats(s: pd.Series, kind: str) -> dict | None:
         "m3": chg(close, base(3)),
         "ytd": chg(close, float(prev_ye.iloc[-1]) if len(prev_ye) else None),
         "asof": asof.strftime("%Y-%m-%d"),
+        **({"day_src": gap} if gap else {}),
     }
 
 
@@ -531,7 +546,7 @@ def build_macro(prev: dict | None) -> tuple[dict, list[str], dict[str, pd.DataFr
     for grp, items in MACRO.items():
         result[grp] = []
         for label, sym, kind in items:
-            st = stats(closes[sym], kind) if sym in closes else None
+            st = stats(closes[sym], kind, prev_items.get(sym)) if sym in closes else None
             if st is None and sym.startswith(EXTERNAL) and prev_items.get(sym, {}).get("close") is not None:
                 p = prev_items[sym]  # keep yesterday's reading rather than blanking the row
                 print(f"{sym}: source down, reusing previous ({p['asof']})", file=sys.stderr)
@@ -583,7 +598,7 @@ def build_stocks(prev: dict | None = None) -> tuple[list[dict], list[str], str, 
     rows, missing, stale = [], [], []
     for r in meta:
         s = closes.get(r["ticker"])
-        st = stats(s, "px") if s is not None else None
+        st = stats(s, "px", prev_rows.get(r["ticker"])) if s is not None else None
         if st is None:
             missing.append(r["ticker"])
             continue
